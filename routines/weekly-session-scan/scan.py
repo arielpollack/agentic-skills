@@ -375,8 +375,8 @@ class Session:
 
     def user(self, text, at):
         # The first message, typed or not, tells a routine's sessions apart. Numbers and dates don't count, nor does a relay note in front.
-        start = re.sub(r"^\[(?![^\]]*scheduled)[^\]]{40,}\]\s*", "", typed_text(text) or text)
-        self.opener = self.opener or hashlib.sha1(re.sub(r"\d+", "", flat(start, 200)).encode()).hexdigest()[:10]
+        start = re.sub(r"^\[(?![^\]]*scheduled)[^\]]{40,}\]\s*", "", typed_text(text) or WRAPPED.sub(" ", text)).strip()
+        self.opener = self.opener or start and hashlib.sha1(re.sub(r"\d+", "", flat(start, 200)).encode()).hexdigest()[:10]
         text = typed_text(text)
         if not text:
             return

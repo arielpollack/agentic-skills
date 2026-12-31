@@ -138,6 +138,11 @@ class ScanTest(unittest.TestCase):
             self.claude(s, [("Agent", {"prompt": rule})], said=[rule], age=(3 - i) * 86400)
         self.assertIn(rule + "\n           3 sessions", self.run_scan("report"))
 
+    def test_a_tool_s_context_block_is_not_a_shared_prompt(self):
+        for s in "abc":
+            self.claude(s, self.bash("make a", "make b", "make c"), ["<session_context>Same for everyone</session_context>", f"Look at the {s * 4} screen"])
+        self.assertNotIn("one routine", self.run_scan("report"))
+
     def test_last_seen_and_a_stopped_routine(self):
         steps = self.bash("make a", "make b", "make c")
         other = self.bash("npm run x", "npm run y", "npm run z")
