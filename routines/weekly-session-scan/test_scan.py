@@ -43,8 +43,8 @@ class ScanTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
 
-    def claude(self, name, calls=(), said=(), sub="", age=3600, project="app"):
-        rows = [{"type": "user", "uuid": f"{name}{sub}u{i}", "timestamp": stamp(age), "cwd": f"/Users/someone/{project}", "message": {"content": t}} for i, t in enumerate(said)]
+    def claude(self, name, calls=(), said=(), sub="", age=3600, project="app", **extra):
+        rows = [{**extra, "type": "user", "uuid": f"{name}{sub}u{i}", "timestamp": stamp(age), "cwd": f"/Users/someone/{project}", "message": {"content": t}} for i, t in enumerate(said)]
         for tool, args, *error in calls:
             self.n += 1
             call = f"t{self.n}"
@@ -73,7 +73,7 @@ class ScanTest(unittest.TestCase):
         out = self.run_scan("report")
         self.assertIn("3 sessions: Claude Code 2, Codex 1", out)
         self.assertIn("$ docker build > $ docker push > $ kubectl apply", out)
-        self.assertIn("3 sessions, 3 runs, ~6 calls saved, Claude Code 2 Codex 1", out)
+        self.assertIn("~6 calls saved, Claude Code 2 Codex 1", out)
         shown = self.run_scan("show", self.id_of(out, "docker build"))
         self.assertIn("docker push app", shown)
 
@@ -90,7 +90,7 @@ class ScanTest(unittest.TestCase):
                 rows.append({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "CommandExecution", "id": f"i{s}{i}", "command": ["/bin/zsh", "-lc", c], "exit_code": 2 if "ship" in c else 0, "aggregated_output": "Error: no registry login"}}})
             self.codex(s, rows)
         out = self.run_scan("report")
-        self.assertIn("$ make lint > $ make test > $ make ship\n           3 sessions, 3 runs", out)
+        self.assertIn("$ make lint > $ make test > $ make ship\n           3 sessions, 3 runs, last seen", out)
         self.assertIn("$ make ship: Error: no registry login\n           3 sessions, 3 runs", out)
 
     def test_polling_needs_no_edit_in_between(self):
@@ -117,10 +117,57 @@ class ScanTest(unittest.TestCase):
         self.assertIn("0 sessions", self.run_scan("report"))
         self.assertIn("$ make a > $ make b > $ make c", self.run_scan("report", "--days", "30"))
 
-    def test_a_run_that_stopped_says_when(self):
+    def test_messages_from_agents_are_not_your_instructions(self):
+        rule = "Always run the formatter after you edit any file"
+        brief = "Check every open pull request and list the failing tests"
         for s in "abc":
-            self.claude(s, self.bash("make a", "make b", "make c"), age=4 * 86400)
-        self.assertIn("last seen 20", self.run_scan("report"))
+            self.claude("sender" + s, [("mcp__tool__delegate_task", {"tasks": [{"prompt": brief + ". Keep it short and clear."}]})], age=3700)
+            self.claude("receiver" + s, said=[brief + ". Keep it short and clear."])
+            self.claude("script" + s, said=["Read only the config files and report back"], entrypoint="sdk-cli")
+            self.claude("relay" + s, said=["[Some App: this message came through a tool, not from the user.]\n\nRebase the branch and push it again"])
+            self.claude("tagged" + s, said=[[{"type": "text", "text": "<app_info>x</app_info>\nOnly send feedback when the user asks for it"}, {"type": "text", "text": "Fix the login page " + s * 3}]])
+            self.claude("mine" + s, [("Agent", {"prompt": f"The user said: {rule}"})], said=[rule], age=3600)
+        out = self.run_scan("report")
+        self.assertIn(rule + "\n           3 sessions", out)
+        for absent in (brief, "Keep it short", "Read only the config", "Rebase the branch", "Only send feedback"):
+            self.assertNotIn(absent, out)
+
+    def test_your_words_still_count_after_an_agent_quotes_them(self):
+        rule = "Never commit straight to the main branch"
+        for i, s in enumerate("abc"):
+            self.claude(s, [("Agent", {"prompt": rule})], said=[rule], age=(3 - i) * 86400)
+        self.assertIn(rule + "\n           3 sessions", self.run_scan("report"))
+
+    def test_last_seen_and_a_stopped_routine(self):
+        steps = self.bash("make a", "make b", "make c")
+        other = self.bash("npm run x", "npm run y", "npm run z")
+        for i in range(3):
+            self.claude(f"old{i}", steps, [f"Nightly check number {i}, please"], age=4 * 86400)
+            self.claude(f"new{i}", other, [f"Morning report number {i}, please"], age=(5 * 86400 if i else 3600))
+        out = self.run_scan("report")
+        found = {k: out.split(k)[1].split("\n")[1] for k in ("$ make a > $ make b > $ make c", "$ npm run x > $ npm run y > $ npm run z")}
+        old, new = found.values()
+        self.assertIn(f"last seen {stamp(4 * 86400)[:10]}", old)
+        self.assertIn("STOPPED: all from one routine with no sessions since", old)
+        self.assertIn(f"last seen {stamp()[:10]}", new)
+        self.assertIn("3 from one routine", new)
+        self.assertNotIn("STOPPED", new)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permissions")
+    def test_folder_and_files_are_owner_only(self):
+        folder = self.home / ".session-scan"
+        folder.mkdir()
+        (folder / "PROMPT.md").write_text("x")
+        folder.chmod(0o2775)
+        (folder / "PROMPT.md").chmod(0o664)
+        old = os.umask(0)
+        try:
+            self.run_scan("report")
+            self.run_scan("done")
+        finally:
+            os.umask(old)
+        self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+        self.assertEqual({p.name: p.stat().st_mode & 0o777 for p in folder.iterdir()}, dict.fromkeys(("PROMPT.md", "last-report.json", "state.json"), 0o600))
 
     def test_done_decide_and_past_builds(self):
         steps = self.bash("make a", "make b", "make c")

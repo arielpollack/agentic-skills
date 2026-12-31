@@ -40,7 +40,8 @@ Weigh how many sessions it touches, how many calls it would save, and how sure t
 |---|---|
 | from one routine | Fix that routine's own prompt or script, once. Don't build a general tool for it. |
 | most of it in one session | One long task, not a habit. Skip it unless it will clearly come back. |
-| last seen, days ago | It may have stopped. Skip it if the routine or project behind it is no longer active. |
+| STOPPED | The routine behind it no longer runs. Skip it. |
+| last seen, days ago | It may be over. Skip it if the project behind it is no longer active. |
 | always word for word | Pasted, or added by a tool. Skip it if I didn't write it. |
 | only one agent | Often that agent's gap: a missing setting, tool or instruction. |
 | lower than last run | Already fading. Leave it. |

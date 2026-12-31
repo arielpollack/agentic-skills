@@ -10,7 +10,7 @@ All of it is written down. Claude Code, Codex and Gemini CLI keep a log of every
 
 So the work is split:
 
-- **[scan.py](scan.py) counts.** It streams the logs, takes seconds, and prints a page of numbers. No AI, no network, nothing to install beyond Python 3.9.
+- **[scan.py](scan.py) counts.** It streams the logs, usually takes seconds, and prints a page of numbers. No AI, no network, nothing to install beyond Python 3.9.
 - **[PROMPT.md](PROMPT.md) decides.** Your agent reads that page, finds the cause, checks what already exists, and proposes at most 5 fixes.
 
 For example, imagine an agent that keeps fetching a page, reading it, and then following its links, always in that order. That is three calls every time. The scan would show the run, and the fix could be one script that takes the address and returns the text.
@@ -38,7 +38,7 @@ Set up the weekly session scan from https://github.com/arielpollack/agentic-skil
 
 ```bash
 git clone https://github.com/arielpollack/agentic-skills
-mkdir -p ~/.session-scan
+mkdir -p -m 700 ~/.session-scan
 cp agentic-skills/routines/weekly-session-scan/{scan.py,PROMPT.md} ~/.session-scan/
 python3 ~/.session-scan/scan.py report
 ```
@@ -89,14 +89,15 @@ Some details that keep the numbers honest:
 - A run made only of ordinary reading and editing is not a finding. That is just coding.
 - A short run inside a longer one is dropped when both are about as common.
 - Subagents count with the session that started them. A resumed or forked session doesn't count its old messages twice.
-- Findings that come mostly from one routine or one long session are marked.
+- Messages that agents send each other don't count as your instructions. Neither do scheduled prompts or text a tool adds.
+- Every finding says when it was last seen. Findings that come mostly from one routine or one long session are marked, and so is a routine that stopped.
 - A command is reduced to its name and subcommand (`git push`, `npm run test`) before it is compared.
 
 ## Commands
 
 ```bash
 python3 ~/.session-scan/scan.py report              # since the last finished run, or 7 days the first time
-python3 ~/.session-scan/scan.py report --days 30    # a wider look, good for the first run
+python3 ~/.session-scan/scan.py report --days 30    # a wider look, good for the first run (a minute or two on a busy machine)
 python3 ~/.session-scan/scan.py show ID             # where one finding happens, with example commands
 python3 ~/.session-scan/scan.py done                # close the run, so the next one starts after it
 python3 ~/.session-scan/scan.py decide ID rejected --note "why"
@@ -124,7 +125,7 @@ Copy the file yourself, for example with `scp`. It holds redacted counts and sho
 
 ## Privacy
 
-- The script reads local files, writes only to `~/.session-scan` (readable only by you), and makes no network calls. `grep import scan.py` shows everything it uses.
+- The script reads local files, writes only to `~/.session-scan` (it makes the folder and its files readable only by you), and makes no network calls. `grep import scan.py` shows everything it uses.
 - Keys, tokens, passwords, emails, IP addresses, web address parameters and your home folder name are replaced before anything is printed or saved. No filter catches everything, so look at the first report before you share it.
 - The report does go to the model your agent uses, like everything else in a session. It contains short commands, project folder names, error lines, and sentences you wrote more than once.
 

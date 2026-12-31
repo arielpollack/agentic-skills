@@ -247,7 +247,11 @@ def processes_of(text):
 
 NOT_TYPED = re.compile(
     r"^(?:<|\[request interrupted|\[t3 code: |this session is being continued|base directory for this skill|caveat: the messages below|update on pull request|pull request #\d+ |heartbeat\b|user steering update|internal instruction|"
+    r"\[[^\]\n]{0,60}\b(?:this message (?:came|was sent)|the agent|scheduled)\b|the preceding assistant response|note: the [\w ]{0,30}server restarted|"
     r"delegated task|scheduled (?:run|task|weekly|daily)|context handoff|you are (?:a|an|the)\b|act as (?:a|an|the) [\w -]{0,30}sub-?agent|# agents\.md instructions)", re.I)
+# Tools that hand text to another agent. What they send can arrive in another session looking like a message you typed.
+SENDS = re.compile(r"agent|task|delegate|spawn|launch|handoff|(?:send|post)_?(?:input|message|prompt)|thread_?send|sendmessage", re.I)
+RELAY = 3600  # seconds between sending a message and it arriving
 WRAPPED = re.compile(r"<([a-z][a-z0-9]*[_-][a-z0-9_-]+)(?:\s[^>]*)?>.*?</\1>", re.S)
 ACK = set("yes yeah yep no nope ok okay go ahead do it continue please thanks thank you sure proceed try again next what now great good perfect nice cool done keep going more that this the all of them and it's looks lets let's so i is a to on hi hey hello".split())
 STOP = set("the a an and or to of in on for with that this it is are be as at by from i you we my your me so if not do don't can".split())
@@ -276,6 +280,18 @@ def sentences(text):
             yield flat(redact(part), 160)
 
 
+def said_key(sentence):
+    return " ".join(re.findall(r"[^\W_]+", sentence.lower()))
+
+
+def strings_in(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (list, dict)):
+        for v in value.values() if isinstance(value, dict) else value:
+            yield from strings_in(v)
+
+
 # ---------------------------------------------------------------- reading logs
 
 def epoch(value):
@@ -294,6 +310,12 @@ def text_of(content):
 
 
 MAX_LINE = 32 << 20
+
+
+def typed_of(content):
+    """A message without the parts a tool added: when there are several, a part that opens with a tag isn't yours."""
+    parts = [text_of([b]) for b in content] if isinstance(content, list) else [text_of(content)]
+    return "\n".join(p for p in parts if len(parts) == 1 or not re.match(r"\s*<[a-z][\w-]*[_-][\w-]*[\s>]", p))
 
 
 def lines_with(path, needles):
@@ -336,7 +358,8 @@ class Session:
     def __init__(self, agent, sid):
         self.agent, self.sid, self.cwd, self.at = agent, sid, "", 0.0
         self.streams, self.calls = [], []
-        self.said, self.prompts, self.slash, self.opener = [], [], [], ""
+        self.typed, self.sent, self.slash, self.opener = [], [], [], ""
+        self.said, self.prompts = [], []
         self.failures = Counter()
         self.agent_started = self.is_scan = False
 
@@ -345,20 +368,32 @@ class Session:
         self.streams.append(self.calls)
 
     def call(self, name, args, at):
+        if SENDS.search(name) or (name in SHELL and re.search(r"\b(?:claude|codex|gemini)\b.*\s(?:-p|--print|exec)\s", shell_text(args)[:2000], re.S)):
+            self.sent += [(said_key(x), at) for text in strings_in(args) for x in sentences(re.sub(r"[\"']", "\n", text) if name in SHELL else text)]
         self.calls.append((name, slim(name, args)))
         self.at = max(self.at, at)
 
     def user(self, text, at):
-        # The first message, typed or not, tells a routine's sessions apart. Numbers and dates don't count.
-        self.opener = self.opener or hashlib.sha1(re.sub(r"\d+", "", flat(typed_text(text) or text, 200)).encode()).hexdigest()[:10]
+        # The first message, typed or not, tells a routine's sessions apart. Numbers and dates don't count, nor does a relay note in front.
+        start = re.sub(r"^\[(?![^\]]*scheduled)[^\]]{40,}\]\s*", "", typed_text(text) or text)
+        self.opener = self.opener or hashlib.sha1(re.sub(r"\d+", "", flat(start, 200)).encode()).hexdigest()[:10]
         text = typed_text(text)
         if not text:
             return
         self.at = max(self.at, at)
-        if len(text) > 500:
-            self.prompts.append(flat(redact(text), 160))
-        if len(text) <= 2000:
-            self.said += [s for s in sentences(text) if s not in self.said]
+        if not self.agent_started:
+            self.typed.append((text, at))
+
+    def keep_typed(self, sent):
+        """Keep what you wrote. A message that another session's agent sent shortly before is that agent's, not yours."""
+        for text, at in self.typed:
+            lines = list(sentences(text))
+            if lines and 2 * sum(any(-5 <= at - t <= RELAY and sid != self.sid for t, sid in sent.get(said_key(x), ())) for x in lines) >= len(lines):
+                continue
+            if len(text) > 500:
+                self.prompts.append(flat(redact(text), 160))
+            if len(text) <= 2000:
+                self.said += [x for x in lines if x not in self.said]
 
     def failed(self, step, text, code=None):
         text = re.sub(r"^(?:<tool_use_error>|Error:\s*)?Exit code \d+\s*", "", re.sub(r"</?tool_use_error>", "", text).strip())
@@ -423,6 +458,7 @@ def read_claude(since, until, seen):
             if kind not in ("assistant", "user") or not since < at <= until:
                 continue
             s.cwd = s.cwd or o.get("cwd") or ""
+            s.agent_started = s.agent_started or str(o.get("entrypoint") or "").startswith("sdk-")  # started by a script, not in the app
             content = (o.get("message") or {}).get("content")
             blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
             if kind == "assistant":
@@ -439,7 +475,7 @@ def read_claude(since, until, seen):
             if results or sub or o.get("isMeta") or o.get("isSidechain") or o.get("isCompactSummary") or o.get("uuid") in seen:
                 continue
             seen.add(o.get("uuid"))
-            text = text_of(content)
+            text = typed_of(content)
             s.slash += re.findall(r"<command-name>/?([\w:.-]+)</command-name>", text)
             if o.get("promptSource") != "system" and o.get("rowSource") not in ("harness", "hook", "recorded"):
                 s.user(text, at)
@@ -476,7 +512,7 @@ def read_codex(since, until, seen):
                 if p["name"] == "exec":  # code mode: one call runs JavaScript that calls several tools
                     for m in JS_CALL.finditer(raw):
                         cmd = JS_CMD.search(m.group(2) or "")
-                        asked.append((n, m.group(1), {"cmd": re.sub(r"\\([\"'])", r"\1", cmd.group(1)[1:-1]).replace("\\n", "\n")} if cmd else {}, at))
+                        asked.append((n, m.group(1), {"cmd": re.sub(r"\\([\"'])", r"\1", cmd.group(1)[1:-1]).replace("\\n", "\n")} if cmd else {"input": (m.group(2) or "").replace("\\n", "\n")}, at))
                     continue
                 try:
                     args = json.loads(raw)
@@ -495,7 +531,7 @@ def read_codex(since, until, seen):
                 seen.add(item.get("id"))
                 executed.append((n, "shell", {"command": item.get("command")}, at, item.get("exit_code"), item.get("aggregated_output") or ""))
             elif (kind == "user_message" or item.get("type") == "UserMessage") and not s.agent_started:
-                text = p.get("message") if kind == "user_message" else text_of(item.get("content"))
+                text = p.get("message") if kind == "user_message" else typed_of(item.get("content"))
                 key = item.get("id") or f"{flat(text or '', 200)}|{int(at)}"
                 if text and key not in seen and flat(text, 200) not in typed[-1:]:
                     seen.add(key)
@@ -531,7 +567,7 @@ def read_gemini(since, until, seen):
                 continue
             if o.get("type") == "user" and o.get("id") not in seen:
                 seen.add(o.get("id"))
-                s.user(text_of(o.get("content")), at)
+                s.user(typed_of(o.get("content")), at)
             elif isinstance(o.get("toolCalls"), list):  # a turn is written again whenever a call changes status
                 turns[o.get("id") or len(turns)] = (at, [(c["name"], slim(c["name"], c.get("args") or {})) for c in o["toolCalls"] if isinstance(c, dict) and c.get("name")])
         for at, calls in turns.values():
@@ -604,17 +640,22 @@ def project(s):
 
 def collect(since, until, wanted, exclude):
     seen, out, skipped = set(), [], 0
-    for read in (read_claude, read_codex, read_gemini):
-        for s in read(since, until, seen):
-            if not (any(s.streams) or s.said or s.prompts) or s.sid in exclude:
-                continue
-            if wanted and not any(w.lower() in s.cwd.lower() for w in wanted):
-                continue
-            row = summarize(s)
-            if s.is_scan:
-                skipped += 1
-            else:
-                out.append(row)
+    sessions = [s for read in (read_claude, read_codex, read_gemini) for s in read(since, until, seen)]
+    sent = defaultdict(list)
+    for s in sessions:
+        for key, at in s.sent:
+            sent[key].append((at, s.sid))
+    for s in sessions:
+        s.keep_typed(sent)
+        if not (any(s.streams) or s.typed) or s.sid in exclude:
+            continue
+        if wanted and not any(w.lower() in s.cwd.lower() for w in wanted):
+            continue
+        row = summarize(s)
+        if s.is_scan:
+            skipped += 1
+        else:
+            out.append(row)
     return out, skipped
 
 
@@ -759,9 +800,12 @@ def same_thing(kind, a, b):
     return False
 
 
-def find(sessions, g):
+def find(sessions, g, until):
     findings = []
     openers = Counter(s["opener"] for s in sessions if s["opener"])
+    alive = defaultdict(float)
+    for s in sessions:
+        alive[s["opener"]] = max(alive[s["opener"]], s["at"])
     killed = {label for s in sessions for label, p in s["procs"].items() if p[1]}
     for kind, groups in g.items():
         rows = []
@@ -799,6 +843,7 @@ def find(sessions, g):
                 "top": round(100 * max(ids.values()) / runs),
                 "routine": times if openers[opener] >= 3 and times >= max(3, 0.6 * len(ids)) else 0,
                 "verbatim": kind == "instruction" and len(key.split()) > 6 and all(key in sessions[i]["said"] for i in ids),
+                "stopped": alive[opener] if times == len(ids) and openers[opener] >= 3 and until - alive[opener] > 2 * DAY else 0,
                 "agents": Counter(sessions[i]["agent"] for i in ids),
                 "projects": Counter(project(sessions[i]) for i in ids),
                 "where": [[sessions[i]["agent"], project(sessions[i]), sessions[i]["at"], n] for i, n in ids.most_common(8)],
@@ -830,6 +875,20 @@ def load(name, default):
         return json.loads((STATE / name).read_text())
     except (OSError, ValueError):
         return default
+
+
+OURS = ("scan.py", "PROMPT.md", "README.md", "state.json", "decisions.json", "last-report.json", "proposals.log")
+
+
+def tighten():
+    """Only you can open the folder and its files, whatever the parent folder or the umask gave them."""
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for path, mode in [(STATE, 0o700), *((STATE / name, 0o600) for name in OURS)]:
+        try:
+            if path.stat().st_mode & 0o077:
+                path.chmod(mode)
+        except OSError:
+            pass
 
 
 def write_private(path, data):
@@ -872,7 +931,7 @@ def cmd_report(a):
 
     total, by_agent = len(sessions), Counter(s["agent"] for s in sessions)
     g = group(sessions)
-    findings = find(sessions, g)
+    findings = find(sessions, g, until)
     decisions = load("decisions.json", [])
     hidden = [d for d in decisions if d["status"] != "reopen"]
     fired = Counter()
@@ -908,17 +967,17 @@ def cmd_report(a):
             continue
         out += ["", title]
         for f in rows[: LIMITS[kind]]:
-            notes = [count(f["sessions"], "session"), count(f["runs"], "run")]
+            notes = [count(f["sessions"], "session"), count(f["runs"], "run"), f"last seen {day(f['seen'])[:10]}"]
             if f["saves"]:
                 notes.append(f"~{f['saves']} calls saved")
             if f["top"] >= 50 and f["runs"] > f["sessions"]:
                 notes.append(f"{f['top']}% in one session")
             if f["verbatim"]:
                 notes.append("always word for word, so maybe pasted or added by a tool")
-            if f["routine"]:
+            if f["stopped"]:
+                notes.append(f"STOPPED: all from one routine with no sessions since {day(f['stopped'])[:10]}")
+            elif f["routine"]:
                 notes.append(f"{f['routine']} from one routine")
-            if until - f["seen"] > min(DAY, (until - since) / 4):
-                notes.append(f"last seen {day(f['seen'])[:10]}")
             if len(by_agent) > 1:
                 notes.append(" ".join(f"{AGENTS[k]} {n}" for k, n in f["agents"].most_common()))
             if last:
@@ -1045,4 +1104,5 @@ def build_parser():
 
 if __name__ == "__main__":
     args = build_parser().parse_args()
+    tighten()
     args.func(args)
