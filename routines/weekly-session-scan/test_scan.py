@@ -91,7 +91,6 @@ class ScanTest(unittest.TestCase):
             self.codex(s, rows)
         out = self.run_scan("report")
         self.assertIn("$ make lint > $ make test > $ make ship\n           3 sessions, 3 runs, last seen", out)
-        self.assertIn("$ make ship: Error: no registry login\n           3 sessions, 3 runs", out)
 
     def test_polling_needs_no_edit_in_between(self):
         self.claude("a", self.bash(*["gh run view 123"] * 9))
@@ -100,43 +99,11 @@ class ScanTest(unittest.TestCase):
         self.assertIn("gh run view N", out)
         self.assertNotIn("pytest", out)
 
-    def test_instructions_and_failures(self):
-        for i, s in enumerate("abc"):
-            text = ["Always run the formatter after you edit a file", "always run the formatter after you edit files", "Run the formatter always, after you edit a file!"][i]
-            self.claude(s, [("Bash", {"command": "npm run deploy"}, f"Exit code 1\nError: port {4000 + i} is already in use"), ("Bash", {"command": "grep x y"}, "Exit code 1")],
-                        [text, "ok go ahead", "<system-reminder>Never do this thing here</system-reminder>"])
-        out = self.run_scan("report")
-        self.assertIn("run the formatter", out.lower())
-        self.assertIn("$ npm run deploy: Error: port N is already in use\n           3 sessions", out)
-        for absent in ("$ grep:", "go ahead", "Never do this"):
-            self.assertNotIn(absent, out)
-
     def test_only_lines_inside_the_window(self):
         for s in "abc":
             self.claude(s, self.bash("make a", "make b", "make c"), age=20 * 86400)
         self.assertIn("0 sessions", self.run_scan("report"))
         self.assertIn("$ make a > $ make b > $ make c", self.run_scan("report", "--days", "30"))
-
-    def test_messages_from_agents_are_not_your_instructions(self):
-        rule = "Always run the formatter after you edit any file"
-        brief = "Check every open pull request and list the failing tests"
-        for s in "abc":
-            self.claude("sender" + s, [("mcp__tool__delegate_task", {"tasks": [{"prompt": brief + ". Keep it short and clear."}]})], age=3700)
-            self.claude("receiver" + s, said=[brief + ". Keep it short and clear."])
-            self.claude("script" + s, said=["Read only the config files and report back"], entrypoint="sdk-cli")
-            self.claude("relay" + s, said=["[Some App: this message came through a tool, not from the user.]\n\nRebase the branch and push it again"])
-            self.claude("tagged" + s, said=[[{"type": "text", "text": "<app_info>x</app_info>\nOnly send feedback when the user asks for it"}, {"type": "text", "text": "Fix the login page " + s * 3}]])
-            self.claude("mine" + s, [("Agent", {"prompt": f"The user said: {rule}"})], said=[rule], age=3600)
-        out = self.run_scan("report")
-        self.assertIn(rule + "\n           3 sessions", out)
-        for absent in (brief, "Keep it short", "Read only the config", "Rebase the branch", "Only send feedback"):
-            self.assertNotIn(absent, out)
-
-    def test_your_words_still_count_after_an_agent_quotes_them(self):
-        rule = "Never commit straight to the main branch"
-        for i, s in enumerate("abc"):
-            self.claude(s, [("Agent", {"prompt": rule})], said=[rule], age=(3 - i) * 86400)
-        self.assertIn(rule + "\n           3 sessions", self.run_scan("report"))
 
     def test_a_tool_s_context_block_is_not_a_shared_prompt(self):
         for s in "abc":
@@ -203,20 +170,27 @@ class ScanTest(unittest.TestCase):
         self.assertIn("1 rejected", out)
         self.assertIn("on purpose", self.run_scan("decisions"))
 
-    def test_skills(self):
-        for name in ("used", "read", "never", "off"):
-            self.write(f".agents/skills/{name}/SKILL.md", [])
-            (self.home / f".agents/skills/{name}/SKILL.md").write_text(f"---\nname: {name}\ndescription: x\n---\n")
-        (self.home / ".codex").mkdir()
-        (self.home / ".codex/config.toml").write_text('[[skills.config]]\nname = "off"\nenabled = false\n')
-        self.claude("a", [("Skill", {"skill": "used"}), ("Read", {"file_path": "/x/skills/read/SKILL.md"})])
-        self.assertNotIn("never ran", self.run_scan("report"))  # one session is too few to judge
-        for s in "bcde":
-            self.claude(s, self.bash("ls"))
+    def test_only_tool_calls_are_reported(self):
+        for s in "abc":
+            self.claude(s, [("Bash", {"command": "npm run deploy"}, "Exit code 1\nError: port 4000 is already in use"), ("Agent", {"prompt": "Check the login page and list what is broken"})], ["Always run the formatter after you edit a file"])
+        self.run_scan("report", "--export", str(self.home / "counts.json"))
+        out = self.run_scan("report") + (self.home / "counts.json").read_text() + (self.home / ".session-scan/last-report.json").read_text()
+        for absent in ("formatter", "login page", "already in use"):
+            self.assertNotIn(absent, out)
+
+    def test_state_from_an_older_version(self):
+        folder = self.home / ".session-scan"
+        folder.mkdir()
+        old = {"id": "IN12345", "kind": "instruction", "key": "x", "sessions": 3, "of": 9, "status": "built", "note": "", "uses": "", "at": "2026-01-01 00:00 UTC"}
+        (folder / "decisions.json").write_text(json.dumps([old]))
+        (folder / "state.json").write_text(json.dumps({"runs": [{"through": time.time() - 86400, "since": 0, "sessions": 9, "unused": ["y"], "findings": [{"id": "IN12345", "kind": "instruction", "sessions": 3, "runs": 3}]}]}))
+        for s in "abc":
+            self.claude(s, self.bash("make a", "make b", "make c"))
         out = self.run_scan("report")
-        self.assertIn("never ran: 2 of 4", out)
-        self.assertIn("never (Codex, Gemini), unused 1 run in a row", out)
-        self.assertIn("off (Gemini)", out)
+        self.assertIn("$ make a > $ make b > $ make c", out)
+        self.assertNotIn("IN12345", out)
+        self.run_scan("done")
+        self.assertIn("IN12345", self.run_scan("decisions"))
 
     def test_two_machines_and_projects(self):
         for s in "ab":
@@ -232,14 +206,15 @@ class ScanTest(unittest.TestCase):
         secrets = ["hunter2hunter2", "sk-abcdefghijklmnop1234", "ghp_abcdefghijklmnopqrst12", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIi", "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA", "someone", "jane@corp.example", "10.1.2.3", "s3cr3tvalue"]
         cmd = "API_TOKEN=hunter2hunter2 curl -H 'Authorization: Bearer sk-abcdefghijklmnop1234' https://bob:s3cr3tvalue@api.example.com/v1/deploy/everything?key=s3cr3tvalue /Users/someone/x"
         for s in "abc":
-            self.claude(s, [("Bash", {"command": cmd}, "Error: denied for jane@corp.example at 10.1.2.3 token eyJhbGciOiJIUzI1NiJ9.eyJzdWIi")] + self.bash(*["deploy --password hunter2hunter2 --to prod"] * 5),
+            self.claude(s, [("Bash", {"command": cmd}, "Error: denied for jane@corp.example at 10.1.2.3 token eyJhbGciOiJIUzI1NiJ9.eyJzdWIi")] + self.bash(*["deploy --password hunter2hunter2 --to prod"] * 5, "notify --key Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA --to jane@corp.example --host 10.1.2.3 --region somewhere", "GH=ghp_abcdefghijklmnopqrst12 publish ghp_abcdefghijklmnopqrst12 eyJhbGciOiJIUzI1NiJ9.eyJzdWIi --everything --to production-server"),
                         ["Use the password hunter2hunter2 and key Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA for every single deploy", "My token is ghp_abcdefghijklmnopqrst12 so please use that one"])
         out = self.run_scan("report")
         for line in out.split("\n"):
             if line[:2] == "  " and line[2:4].isupper() and line[4:9].strip():
                 out += self.run_scan("show", line.split()[0])
         saved = "".join(p.read_text() for p in (self.home / ".session-scan").iterdir())
-        self.assertIn("deploy", out)
+        for command in ("deploy", "notify", "publish"):
+            self.assertIn(command, out)
         for secret in secrets:
             self.assertNotIn(secret, out)
             self.assertNotIn(secret, saved)

@@ -22,7 +22,7 @@ Skills, prompts and guides for getting real work out of AI agents. Each one stan
 | Routines | What it does |
 |---|---|
 | [Run a skill every night](routines/README.md) | Step-by-step setup for a nightly routine in T3 Code, Claude Code cloud routines, GitHub Actions or cron. |
-| [Weekly session scan](routines/weekly-session-scan/README.md) | Finds what you and your agents keep repeating, and proposes what to turn into a script, a hook or a skill. You pick, it builds. |
+| [Weekly session scan](routines/weekly-session-scan/README.md) | Finds the tool calls your agents keep repeating, and proposes scripts that do them in one command. You pick, it builds. |
 
 More will be added over time.
 

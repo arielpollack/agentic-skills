@@ -1,19 +1,19 @@
 # Weekly session scan
 
-Once a week, your agent looks at what repeated in your sessions and proposes what to turn into a script, a hook or a skill. You answer with numbers, and it builds only those. The next week it checks whether the repetition really dropped.
+Once a week, your agent looks at the tool calls that repeated in your sessions and proposes scripts that do them in one command. You answer with numbers, and it builds only those. The next week it checks whether the repetition really dropped.
 
 ## Why
 
-Agents don't remember last week. They run the same steps in the same order, hit the same error, and wait for the same build by checking it over and over. You repeat yourself too: the same rule, in session after session.
+Agents don't remember last week. They run the same steps in the same order, and wait for the same build by checking it over and over.
 
 All of it is written down. Claude Code, Codex and Gemini CLI keep a log of every session on your computer. But the logs are far too big for an agent to read, and an agent that skims them will guess.
 
 So the work is split:
 
 - **[scan.py](scan.py) counts.** It streams the logs, usually takes seconds, and prints a page of numbers. No AI, no network, nothing to install beyond Python 3.9.
-- **[PROMPT.md](PROMPT.md) decides.** Your agent reads that page, finds the cause, checks what already exists, and proposes at most 5 fixes.
+- **[PROMPT.md](PROMPT.md) decides.** Your agent reads that page, checks which scripts already exist, and proposes at most 5.
 
-For example, imagine an agent that keeps fetching a page, reading it, and then following its links, always in that order. That is three calls every time. The scan would show the run, and the fix could be one script that takes the address and returns the text.
+For example, imagine an agent that keeps fetching a page, reading it, and then following its links, always in that order. That is three calls every time. The scan would show the run, and the proposal could be one script that takes the address and returns the text.
 
 ## Set it up
 
@@ -75,21 +75,15 @@ Run the routine once while you watch, so you can approve the permissions it need
 |---|---|---|
 | Repeated runs of steps | The same 3 to 12 tool calls in a row, in 3+ sessions | A script |
 | Chained commands | The same 3+ commands joined in one call, in 3+ sessions | A script |
-| Long commands typed again | A command of 60+ characters, in 3+ sessions or 12+ times | A short command or a config entry |
+| Long commands typed again | A command of 60+ characters, in 3+ sessions or 12+ times | A short command |
 | Polling | The same command 4+ times with no edit in between | A wait-until script |
 | Processes killed by hand | The same process or port, in 3+ sessions | A restart or cleanup command |
-| Repeated instructions | You wrote nearly the same sentence in 3+ sessions | A hook, or a line in `CLAUDE.md` or `AGENTS.md` |
-| Repeated long prompts | The same long message in 3+ sessions | A skill |
-| Repeated subagent briefs | 5+ nearly the same, across 3+ sessions | A saved brief or a skill |
-| Repeated failures | The same error from the same tool, in 3+ sessions | A fix, or a line that prevents it |
-| Unused skills | Installed, but never ran | Removal, after a few weeks |
 
 Some details that keep the numbers honest:
 
 - A run made only of ordinary reading and editing is not a finding. That is just coding.
 - A short run inside a longer one is dropped when both are about as common.
 - Subagents count with the session that started them. A resumed or forked session doesn't count its old messages twice.
-- Messages that agents send each other don't count as your instructions. Neither do scheduled prompts or text a tool adds.
 - Every finding says when it was last seen. Findings that come mostly from one routine or one long session are marked, and so is a routine that stopped.
 - A command is reduced to its name and subcommand (`git push`, `npm run test`) before it is compared.
 
@@ -110,7 +104,7 @@ python3 ~/.session-scan/scan.py decisions
 
 ### Did it help?
 
-When something is built, `decide ID built` saves how common the repetition was. Every later report compares it with now, as a share of all sessions, and counts how many sessions used the new tool. A build that nobody uses usually needs one line in your agents' instructions, not more code.
+When something is built, `decide ID built` saves how common the repetition was. Every later report compares it with now, as a share of all sessions, and counts how many sessions used the new tool.
 
 ### More than one computer
 
@@ -121,19 +115,20 @@ python3 ~/.session-scan/scan.py report --days 7 --export counts.json    # on the
 python3 ~/.session-scan/scan.py report --merge counts.json              # where the routine runs
 ```
 
-Copy the file yourself, for example with `scp`. It holds redacted counts and short texts, not logs, but treat it as private.
+Copy the file yourself, for example with `scp`. It holds redacted counts and short commands, not logs, but treat it as private.
 
 ## Privacy
 
 - The script reads local files, writes only to `~/.session-scan` (it makes the folder and its files readable only by you), and makes no network calls. `grep import scan.py` shows everything it uses.
 - Keys, tokens, passwords, emails, IP addresses, web address parameters and your home folder name are replaced before anything is printed or saved. No filter catches everything, so look at the first report before you share it.
-- The report does go to the model your agent uses, like everything else in a session. It contains short commands, project folder names, error lines, and sentences you wrote more than once.
+- The report does go to the model your agent uses, like everything else in a session. It contains short commands and project folder names.
 
 ## Good to know
 
 - **The first week is noisy.** Reject what you don't care about once, and it stays hidden.
 - **Log formats change.** If a report suddenly shows 0 sessions for an agent you use, the format probably changed. Take the latest `scan.py`.
 - **Claude Code deletes old sessions**, after 30 days by default. A weekly run is well inside that.
+- **To extend it,** ask your agent to adapt the routine to your own needs.
 - **To remove it,** delete the routine and the `~/.session-scan` folder. What you built stays.
 
 To run the tests: `python3 -B test_scan.py`. They use made-up logs in a temp folder.
