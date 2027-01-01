@@ -23,6 +23,7 @@ Skills, prompts and guides for getting real work out of AI agents. Each one stan
 |---|---|
 | [Run a skill every night](routines/README.md) | Step-by-step setup for a nightly routine in T3 Code, Claude Code cloud routines, GitHub Actions or cron. |
 | [Weekly session scan](routines/weekly-session-scan/README.md) | Finds the tool calls your agents keep repeating, and proposes scripts that do them in one command. You pick, it builds. |
+| [Git cleanup](routines/git-cleanup/README.md) | Finds worktrees and branches whose code is already merged, squash merges included. You approve, it backs up and deletes. |
 
 More will be added over time.
 
